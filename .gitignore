@@ -1,0 +1,30 @@
+# raw Kaggle data (~1.6 GB): download it from Kaggle, don't commit it
+*.csv
+!reports/*.csv
+
+# generated data: keep only the small demo sample
+data/*
+!data/demo/
+*.npz
+*.npy
+
+# runs: keep configs, metrics, histories and weights (small);
+# keep the fitted pre-processor only for the model used by the demo
+*.pkl
+!outputs/runs/ft_pretrained/preprocessor.pkl
+
+# build artefacts / working folders
+kaggle_upload/
+presentation/
+reports/report/overleaf_report/
+reports/report/*.zip
+
+# python / editors
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,11 @@
+pandas>=2.2
+numpy>=1.26
+scikit-learn>=1.4
+lightgbm>=4.3
+matplotlib>=3.8
+seaborn>=0.13
+pyarrow>=15
+torch>=2.2
+jupyter
+nbformat
+gradio>=4.0

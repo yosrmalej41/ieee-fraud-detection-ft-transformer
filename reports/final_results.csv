@@ -1,0 +1,10 @@
+model,group,roc_auc,pr_auc,recall@1%fpr,precision,recall,f1
+Majority class,baseline,0.5,0.0348,0.0,0.0,0.0,0.0
+Logistic regression,baseline,0.8632,0.434,,0.4712,0.4009,0.4332
+LightGBM,baseline,0.9069,0.5583,,0.6058,0.5024,0.5493
+Embedding MLP,deep,0.8834,0.4854,0.4022,0.515,0.4664,0.4895
+FT-Transformer (run 1),deep,0.8552,0.4481,0.4142,0.5099,0.4586,0.4829
+"FT-Transformer, scratch",deep,0.8506,0.4027,0.3341,0.4296,0.4077,0.4184
+"FT-Transformer, pre-trained",deep,0.8601,0.4682,0.4168,0.4801,0.4619,0.4708
+FT scratch (10% labels),deep,0.8294,0.2856,0.2317,0.2761,0.3364,0.3033
+FT pre-trained (10% labels),deep,0.8523,0.4039,0.3477,0.3287,0.4226,0.3698

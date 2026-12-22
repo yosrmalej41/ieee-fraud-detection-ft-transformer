@@ -1,0 +1,21 @@
+{
+ "data_dir": "/kaggle/working/data/processed",
+ "out_dir": "/kaggle/working/outputs/runs",
+ "run_name": "pretrain_mfm",
+ "epochs": 8,
+ "bs": 1024,
+ "lr": 0.0005,
+ "wd": 1e-05,
+ "dropout": 0.1,
+ "mask_ratio": 0.25,
+ "d": 64,
+ "layers": 3,
+ "heads": 8,
+ "ffn_mult": 2,
+ "group": 4,
+ "max_rows": null,
+ "no_test": false,
+ "seed": 42,
+ "cpu": false,
+ "no_amp": false
+}

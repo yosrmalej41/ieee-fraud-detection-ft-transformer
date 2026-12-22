@@ -1,0 +1,359 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{float}
+\graphicspath{{../figures/}{figures/}}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black}
+\captionsetup{font=small}
+
+\begin{document}
+
+%=====================================================================
+% COVER PAGE
+%=====================================================================
+\begin{titlepage}
+\centering
+\vspace*{1cm}
+{\Large\scshape Mediterranean Institute of Technology\par}
+\vspace{0.3cm}
+{\large South Mediterranean University\par}
+\vspace{1.5cm}
+{\large CS495 -- Deep Learning\par}
+{\large Final Project Report\par}
+\vspace{1.5cm}
+\rule{\linewidth}{0.8pt}\par\vspace{0.5cm}
+{\LARGE\bfseries E-Commerce Financial Fraud Detection with a\\[4pt]
+From-Scratch Tabular Transformer and\\[4pt]
+Self-Supervised Pre-Training\par}
+\vspace{0.4cm}\rule{\linewidth}{0.8pt}\par
+\vspace{2cm}
+{\large\textbf{Prepared by}\par}
+\vspace{0.3cm}
+{\large Mohamed Ben Haj Salah\\ Khalil Ben Omrane\\ Eya Ben Ammar\\ Yosr Maalej\par}
+\vspace{1.5cm}
+{\large\textbf{Instructors}\par}
+\vspace{0.3cm}
+{\large Prof.\ Hichem Kallel\\ Mr.\ Mohamed Iheb Hergli\par}
+\vfill
+{\large Fall 2026 -- December 2026\par}
+\end{titlepage}
+
+%=====================================================================
+% ABSTRACT + OUTLINE
+%=====================================================================
+\pagenumbering{roman}
+
+\begin{abstract}
+We estimate the probability that an online card transaction is fraudulent on the IEEE-CIS Fraud Detection dataset
+(590,540 labeled transactions, 3.5\% fraud, 434 heterogeneous and heavily anonymized columns). Our core model is a
+Feature-Tokenizer Transformer (FT-Transformer) implemented and trained from scratch in PyTorch, which represents each
+transaction as a sequence of feature tokens and models their interactions with multi-head self-attention. To go beyond
+supervised classification we pre-train the encoder with \emph{Masked Feature Modeling} (MFM), a BERT-style
+self-supervised objective, on 920k transactions including 506k unlabeled ones from a later time period. With a
+leakage-free chronological evaluation, pre-training improves the Transformer on every metric: holdout PR-AUC rises from
+0.403 to 0.468 (+16\%) and recall at 1\% false-positive rate from 33.4\% to 41.7\%. With only 10\% of the labels the
+gain grows to +41\% PR-AUC, and the pre-trained model then matches the randomly initialized model trained on all labels.
+A gradient-boosted tree baseline (LightGBM, ROC-AUC 0.907) remains the strongest model, consistent with the literature on
+tabular data; we analyse why and discuss the limits of our approach.
+\end{abstract}
+
+\vspace{0.8cm}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+%=====================================================================
+\section{Problem definition}
+Card-not-present fraud is a costly problem for online merchants and payment providers. Each transaction must be scored
+in real time, and suspicious ones are blocked or reviewed. We frame this as \textbf{supervised binary classification on
+imbalanced tabular data}: given the attributes $x$ of a transaction, the model outputs $\hat p = P(\text{fraud}\mid x)$,
+and a decision threshold $\tau$ turns it into a block/accept decision.
+
+Three properties make the task hard:
+(i) \textbf{class imbalance}, since only 3.5\% of transactions are fraud and a model that always predicts ``legitimate''
+reaches 96.5\% accuracy while catching nothing;
+(ii) \textbf{heterogeneous, anonymized features}, with numeric counts, high-cardinality categories (up to 13k values)
+and structured missingness;
+(iii) \textbf{temporal drift}, since fraud patterns change over time and the model is always applied to the future.
+
+\paragraph{Objectives.} (1) Build a reproducible, leakage-free pre-processing pipeline. (2) Implement and train a tabular
+Transformer from scratch. (3) Compare it with linear, tree-based and neural baselines using fraud-appropriate metrics.
+(4) Go beyond plain classification with self-supervised pre-training on unlabeled data. (5) Interpret the model and
+demonstrate it in a live interface.
+
+%=====================================================================
+\section{Dataset}
+We use the \emph{IEEE-CIS Fraud Detection} dataset (Kaggle, provided by Vesta Corporation). It contains a transaction
+table and an identity table joined on \texttt{TransactionID} (Table~\ref{tab:data}). Only 24\% of transactions have an
+identity record. The test files (506,691 transactions) cover a \emph{later} period and have no labels.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrl}\toprule
+File & Rows & Columns & Content\\\midrule
+\texttt{train\_transaction} & 590,540 & 394 & amount, product, card, address, e-mail, counts C1--C14, timedeltas D1--D15, matches M1--M9, Vesta features V1--V339, label\\
+\texttt{train\_identity} & 144,233 & 41 & network/proxy (\texttt{id\_01}--\texttt{id\_38}), OS, browser, device\\
+\texttt{test\_transaction/identity} & 506,691 & 393 / 41 & same features, later period, \textbf{unlabeled}\\\bottomrule
+\end{tabular}
+\caption{IEEE-CIS data. The label is \texttt{isFraud} (20,663 frauds, 3.5\%). Most columns are anonymized.}
+\label{tab:data}
+\end{table}
+
+\paragraph{Exploratory findings.} (Figures in the Deliverable 2 notebook.)
+\textbf{Missingness is structured and informative:} whole blocks of V columns are missing together, and transactions
+\emph{with} identity data are fraudulent much more often, so missing values must be represented, not imputed away.
+\textbf{Amounts are heavy-tailed} (up to \$31k). \textbf{Strong categorical signals} appear in product code, card type,
+device type and e-mail domain, and several fields have very high cardinality (\texttt{card1} $\approx$13k values,
+\texttt{DeviceInfo} $\approx$1.8k). \textbf{Many V and C features are near-duplicates} ($|\rho|>0.9$).
+\textbf{Train and test are consecutive periods} of about six months each, so random splitting would leak the future.
+
+%=====================================================================
+\section{Pre-processing pipeline}
+The pipeline (\texttt{src/fraud/data.py}, \texttt{preprocess.py}) is fitted \textbf{on the training split only} and
+saved as a single object (\texttt{preprocessor.pkl}) that is reused unchanged at inference time by the demo.
+
+\begin{enumerate}\setlength\itemsep{1pt}
+\item \textbf{Schema fixes and merge.} Memory-efficient dtypes (\texttt{float32}) and a left join of the two tables.
+The test identity file names its columns \texttt{id-01}, which we normalize to \texttt{id\_01}.
+\item \textbf{Chronological split.} The labeled data is sorted by \texttt{TransactionDT} (ties broken by ID) and split
+70/15/15 into \emph{train} (413,378 rows), \emph{valid} (88,581) for early stopping and threshold tuning, and
+\emph{holdout} (88,581), the most recent period, used once for reporting. Fraud rates are 3.52\%, 3.43\% and 3.48\%.
+\item \textbf{Feature engineering.} We add hour of day, day of week, the cents part of the amount, the e-mail provider,
+a P/R e-mail match flag, and normalized OS, browser and device brand. We reconstruct a \textbf{pseudo-client
+identifier} \texttt{uid} = \texttt{card1} + \texttt{addr1} + (day $-$ \texttt{D1}), where \texttt{D1} is the days since
+the card was first seen, and compute \textbf{label-free behavioural aggregates} per \texttt{uid}: transaction count, mean
+and std of the amount, and the ratio of the amount to the client mean. Because no label is involved, these may use the
+unlabeled test period. Absolute time is \emph{not} used as a feature.
+\item \textbf{Column pruning.} We drop columns that are more than 90\% missing or quasi-constant (one value covering more
+than 99.5\% of rows). V columns are grouped by identical missing pattern, and within a group a column is kept only if
+$|\rho|<0.9$ with every already-kept column.
+\item \textbf{Encoding.} Each categorical column gets a vocabulary in which token 0 means \emph{missing}, token 1 means
+\emph{rare/unseen} (fewer than 20 occurrences in train) and tokens $2\ldots K$ are the frequent values. High-cardinality
+columns also get a frequency encoding. Numeric features are clipped to train quantiles [0.1\%, 99.9\%], passed through
+a signed $\log(1+|x|)$ if $|\text{skew}|>2$, and standardized. Missing numeric values are set to 0 \emph{and} recorded in
+a binary mask $m$.
+\end{enumerate}
+Each transaction becomes $x_{\text{num}}\in\mathbb{R}^{261}$, a mask $m\in\{0,1\}^{261}$, and $x_{\text{cat}}\in\mathbb{N}^{49}$.
+
+%=====================================================================
+\section{Models}
+\subsection{Baselines}
+\textbf{Majority class} (always ``legitimate''), \textbf{logistic regression} (scaled features, masks and frequency
+encodings, balanced class weights), \textbf{LightGBM} (gradient-boosted trees with native categorical handling, the
+standard strong reference for tabular data), and an \textbf{embedding MLP} (one embedding per categorical column,
+concatenated with $x_{\text{num}}$ and $m$, then layers 512--256 with BatchNorm and dropout; 662k parameters).
+
+\subsection{Core model: FT-Transformer, implemented from scratch}
+Following Gorishniy et al.~\cite{ftt}, a transaction is treated as a ``sentence'' whose ``words'' are its features
+(\texttt{src/fraud/models.py}). All layers are written explicitly in PyTorch.
+
+\paragraph{Feature tokenizer.} Categorical column $j$ gives the token $t_j = E_j[x_{\text{cat},j}] + c_j$, where $E_j$
+is an embedding table and $c_j$ a learned column embedding that plays the role of a positional encoding, since features
+have no natural order. Numeric features are tokenized \textbf{in groups} of $k=4$ consecutive columns: for group $g$ with
+values $x_g\in\mathbb{R}^k$ and missing flags $m_g$,
+\begin{equation}
+t_g = W_g\,[x_g \,\|\, m_g] + b_g,\qquad W_g\in\mathbb{R}^{d\times 2k}.
+\end{equation}
+One token per feature would give 311 tokens. Since attention costs $O(T^2)$, that was impractical: on our CPU it took
+about 45 minutes per pass over 120k rows. Grouping gives $T = 1 + 66 + 49 = 116$ tokens. Because columns are ordered by
+semantic block (amount, C, D, id, V\ldots), a group roughly corresponds to a family of related features. A learned
+\texttt{[CLS]} token is prepended.
+
+\paragraph{Encoder.} $L=3$ pre-norm Transformer blocks with $d=64$ and $h=8$ heads:
+\begin{align}
+H' &= H + \mathrm{MHSA}(\mathrm{LN}(H)), \qquad H'' = H' + \mathrm{FFN}(\mathrm{LN}(H')),\\
+\mathrm{Attn}(Q,K,V) &= \mathrm{softmax}\!\left(QK^\top/\sqrt{d_h}\right)V,
+\end{align}
+with a GELU feed-forward network of width $2d$ and dropout. Self-attention lets every feature token attend to every
+other, so the model learns feature \emph{interactions} explicitly (for example a large amount on a new device with an
+unusual e-mail provider). The final \texttt{[CLS]} state goes through a small MLP head that outputs the fraud logit. The
+model has 403k parameters. For interpretation we expose the attention from \texttt{[CLS]} to each token, averaged over
+heads and layers.
+
+\subsection{Self-supervised pre-training: Masked Feature Modeling}
+Inspired by BERT~\cite{bert} and by studies of pre-training objectives for tabular deep learning~\cite{rubachev}, we
+pre-train the encoder \emph{without labels} (\texttt{src/fraud/pretrain.py}). For each transaction a random 25\% of the
+feature tokens is replaced by a learned \texttt{[MASK]} vector, and lightweight heads reconstruct what was hidden from
+the encoder output $h$:
+\begin{equation}
+\mathcal{L}_{\text{MFM}} = \underbrace{\tfrac{1}{|\mathcal{O}|}\sum_{\mathcal{O}} (\hat x - x)^2}_{\text{numeric values}}
++ \underbrace{\mathrm{BCE}(\hat m, m)}_{\text{missing flags}}
++ \underbrace{\mathrm{CE}(\hat y_{\text{cat}}, x_{\text{cat}})}_{\text{categories}},
+\end{equation}
+computed only on masked tokens, where $\mathcal{O}$ is the set of masked numeric values that are observed. Because no
+fraud label is needed, we pre-train on the training split \textbf{plus the 506,691 unlabeled Kaggle-test transactions}
+(920k rows). These come from a \emph{later} period, so pre-training also exposes the encoder to the post-drift feature
+distribution. The pre-trained encoder is then fine-tuned on \texttt{isFraud} with a fresh classification head.
+
+%=====================================================================
+\section{Training methodology}
+\begin{itemize}\setlength\itemsep{1pt}
+\item \textbf{Imbalance.} Weighted binary cross-entropy with $\text{pos\_weight}=\sqrt{N^-/N^+}\approx5.3$ (the full ratio
+of about 28 over-weights frauds and degrades calibration). We avoid SMOTE, because interpolating mixed categorical rows
+with missing-value masks is ill-defined.
+\item \textbf{Optimization.} AdamW, linear warm-up (5\% of steps) then cosine decay, gradient clipping at 1.0, fp16 mixed
+precision, batch size 1024.
+\item \textbf{Model selection.} Validation ROC-AUC after every epoch, best checkpoint kept, early stopping with patience
+4--5.
+\item \textbf{Decision threshold.} The threshold $\tau$ maximizing F1 on \emph{valid} is applied unchanged to
+\emph{holdout}.
+\item \textbf{Metrics.} ROC-AUC (the competition metric), PR-AUC (average precision, sensitive to the rare class), recall
+at 1\% false-positive rate (fraction of fraud caught when 1\% of honest customers are flagged), and
+precision/recall/F1 at $\tau$. Accuracy is not used.
+\item \textbf{Hardware.} Kaggle NVIDIA T4 GPU: about 36\,s per FT-Transformer epoch, about 2\,min per pre-training epoch
+(8 epochs). Seed 42 throughout.
+\end{itemize}
+
+\paragraph{Two training recipes.} \emph{Run 1} used lr $5\!\times\!10^{-4}$, dropout 0.1, weight decay $10^{-5}$ and a
+30-epoch schedule. It over-fitted (Section~\ref{sec:overfit}), so \emph{run 2} uses a regularized recipe for every
+Transformer: lr $3\!\times\!10^{-4}$, dropout 0.2, weight decay $10^{-4}$ and a 12-epoch schedule. In run 2 the
+randomly initialized and the pre-trained models share exactly the same fine-tuning recipe, so their difference isolates
+the effect of pre-training.
+
+%=====================================================================
+\section{Results}
+\subsection{Comparison with baselines}
+\begin{table}[H]\centering\small
+\begin{tabular}{lccccccc}\toprule
+Model & ROC-AUC & PR-AUC & Rec@1\%FPR & Precision & Recall & F1\\\midrule
+Majority class & 0.500 & 0.035 & 0.000 & -- & 0.000 & 0.000\\
+Logistic regression & 0.863 & 0.434 & -- & 0.471 & 0.401 & 0.433\\
+LightGBM & \textbf{0.907} & \textbf{0.558} & -- & \textbf{0.606} & \textbf{0.502} & \textbf{0.549}\\
+Embedding MLP & 0.883 & 0.485 & 0.402 & 0.515 & 0.466 & 0.490\\\midrule
+FT-Transformer, run 1 & 0.855 & 0.448 & 0.414 & 0.510 & 0.459 & 0.483\\
+FT-Transformer, scratch (run 2) & 0.851 & 0.403 & 0.334 & 0.430 & 0.408 & 0.418\\
+FT-Transformer, \textbf{pre-trained} (run 2) & 0.860 & 0.468 & \textbf{0.417} & 0.480 & 0.462 & 0.471\\\bottomrule
+\end{tabular}
+\caption{Holdout results (most recent 15\%, never used for training or tuning). Recall@1\%FPR was not computed for the
+two scikit-learn/LightGBM baselines.}
+\label{tab:results}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{11_final_comparison.png}
+\caption{Holdout ROC-AUC, PR-AUC and F1 of the main models.}
+\label{fig:comparison}
+\end{figure}
+
+All models are far above chance. PR-AUC is 13 times the 0.035 prevalence baseline for the best Transformer.
+\textbf{LightGBM is the strongest model}, which is consistent with a well-documented finding that tree ensembles still
+outperform deep networks on typical tabular data~\cite{grinsztajn}. The pre-trained FT-Transformer is the best of our
+Transformers and has the highest recall at 1\% FPR among the deep models, but it remains below the embedding MLP on
+ROC-AUC and PR-AUC.
+
+\subsection{Effect of self-supervised pre-training}
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{12_pretraining_ablation.png}
+\caption{Same architecture and fine-tuning recipe; only the initialization differs (random vs.\ MFM pre-training).
+The 10\% setting uses a random 41k-row subset of the training labels.}
+\label{fig:ablation}
+\end{figure}
+
+Pre-training improves \emph{every} metric (Figure~\ref{fig:ablation}). With all labels, PR-AUC rises from 0.403 to 0.468
+(+16\%) and recall at 1\% FPR from 0.334 to 0.417. With only 10\% of the labels the gain is larger: PR-AUC rises from
+0.286 to 0.404 (+41\%) and recall at 1\% FPR from 0.232 to 0.348. \textbf{The pre-trained model trained on 10\% of the
+labels matches the randomly initialized model trained on 100\%} (ROC-AUC 0.852 vs.\ 0.851, PR-AUC 0.404 vs.\ 0.403).
+Unlabeled transactions therefore substitute for most of the labels. This is valuable for fraud detection, where labels
+arrive late, through chargebacks. The reconstruction loss decreases steadily from 2.13 to 0.75 over 8 epochs
+(Figure~\ref{fig:pretrain}), and fine-tuning starts from a much better point: validation ROC-AUC after one epoch is 0.886
+vs.\ 0.865 from scratch.
+
+\begin{figure}[H]\centering
+\begin{minipage}{0.48\linewidth}\includegraphics[width=\linewidth]{14_pretraining_loss.png}\end{minipage}\hfill
+\begin{minipage}{0.50\linewidth}\includegraphics[width=\linewidth]{13_training_curves.png}\end{minipage}
+\caption{Left: MFM reconstruction losses. Right: training loss and validation ROC-AUC of the three Transformer runs.}
+\label{fig:pretrain}
+\end{figure}
+
+\subsection{Over-fitting diagnosis}\label{sec:overfit}
+In every Transformer run the training loss keeps decreasing while validation ROC-AUC peaks early (epoch 6 in run 1,
+epoch 2 in run 2) and then declines (Figure~\ref{fig:pretrain}, right). Stronger dropout, stronger weight decay and a
+shorter schedule did \emph{not} remove this behaviour. Our interpretation is that the model memorizes
+\textbf{high-cardinality identifiers} (\texttt{card1}, \texttt{card2}, \texttt{addr1}, e-mail, device), which are
+predictive inside the training period but do not transfer to later periods: new cards and clients appear, and fraud
+rings change. Early stopping on a \emph{later} validation period is therefore essential, and it is also why the
+chronological split gives lower, but honest, scores than a random split would.
+
+\subsection{Interpretation}
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{16_attention.png}
+\caption{Average \texttt{[CLS]} attention per token for 1,500 holdout frauds vs.\ 1,500 legitimate transactions
+(pre-trained model). Left: most-attended tokens. Right: tokens whose attention increases (red) or decreases (blue) for
+frauds.}
+\label{fig:attention}
+\end{figure}
+For fraudulent transactions the model shifts its attention towards the \textbf{counting features C6--C13} (how many
+cards, addresses or e-mails are linked to the payment) and several blocks of Vesta V-features. For legitimate
+transactions it relies more on the \textbf{amount and client-aggregate token, card identity and e-mail provider}
+(Figure~\ref{fig:attention}). This is consistent with the domain: unusual linkage counts are a classic signature of
+stolen-card usage, while ordinary purchases are recognised from the usual card, provider and amount. Attention weights
+are an indication of what the model uses, not a causal explanation.
+
+\subsection{Demonstration}
+A Gradio application (\texttt{app.py}) loads the trained Transformer \emph{and the exact fitted pre-processing
+pipeline}, which is reused unchanged at inference time.
+
+\paragraph{Input.} The input is one \emph{raw} transaction, with the same columns as the Kaggle CSV files. The demo
+draws it from a sample of 500 real holdout transactions (150 frauds and 350 legitimate) that were never seen in
+training. Because their labels are known, the user can choose to draw a random fraud, a random legitimate transaction,
+or any transaction. This choice is used only for sampling: the model never sees it. Six interpretable fields (amount,
+product code, card network, card type, e-mail domain and device type) are shown and can be edited. The remaining
+columns are kept from the real transaction.
+
+\paragraph{Output.} The fraud probability, the decision at the validation-tuned threshold (block if
+$\hat p\geq\tau=0.648$), the ground-truth label for comparison, and the most-attended tokens. Scoring takes about
+93\,ms per transaction on a laptop CPU, pre-processing included.
+
+\paragraph{What-if analysis.} Editing a field and re-scoring shows how the model reacts. For example, changing the
+e-mail domain of one fraudulent transaction to \texttt{protonmail.com} raises its probability from 0.62 to 0.69, above
+the threshold, so the decision switches to ``block''.
+
+%=====================================================================
+\section{Limitations}
+\begin{itemize}\setlength\itemsep{1pt}
+\item \textbf{The Transformer does not beat LightGBM or the MLP}, and it over-fits identity-like features. Results are
+from a single seed and limited hyper-parameter tuning, because of time and GPU budget.
+\item \textbf{The anonymized features} limit domain interpretation, and \texttt{uid} is only an approximation of a client.
+\item \textbf{Reproducibility subtlety.} Category ids depended on the tie order of \texttt{value\_counts}, which differs
+between pandas versions. We fixed this (alphabetical tie-breaking) and ship each model together with its own fitted
+pre-processor.
+\item \textbf{Threshold.} F1-optimal thresholds ignore the real business cost of false positives vs.\ missed frauds.
+\end{itemize}
+
+\section{Perspectives}
+\begin{itemize}\setlength\itemsep{1pt}
+\item \textbf{Sequence modeling of client history:} encode each of a client's last $k$ transactions with the FT
+encoder, then apply a causal temporal Transformer to detect behavioural change.
+\item \textbf{Regularizing identifiers:} feature-token dropout, hashing or a higher minimum count for high-cardinality
+columns, and contrastive pre-training objectives.
+\item \textbf{Hybrid models:} feed Transformer embeddings to LightGBM, or ensemble both.
+\item \textbf{Cost-sensitive decisions:} choose $\tau$ from the business costs and calibrate the probabilities.
+\end{itemize}
+
+\section{Conclusion}
+We built a leakage-free pipeline and a from-scratch FT-Transformer for fraud detection, and showed that BERT-style
+self-supervised pre-training on unlabeled (including future) transactions consistently improves it, by up to +41\%
+PR-AUC in the low-label regime, where it matches a model trained on ten times more labels. Gradient-boosted trees remain
+the strongest single model on this tabular benchmark. Our results support using Transformers for what trees cannot do:
+learning from unlabeled data, transferring across time, and exposing interpretable attention.
+
+\paragraph{Reproducibility.} Code: \texttt{src/fraud/} (pre-processing, models, pre-training, training, metrics,
+inference), notebooks for EDA (Deliverable 2) and Kaggle GPU runs, \texttt{app.py} for the demo, and
+\texttt{scripts/} for all report figures. Commands are listed in the README.
+
+\begin{thebibliography}{9}\small
+\bibitem{ftt} Y.~Gorishniy, I.~Rubachev, V.~Khrulkov, A.~Babenko. \emph{Revisiting Deep Learning Models for Tabular Data}. NeurIPS 2021.
+\bibitem{bert} J.~Devlin, M.-W.~Chang, K.~Lee, K.~Toutanova. \emph{BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding}. NAACL 2019.
+\bibitem{transformer} A.~Vaswani et al. \emph{Attention Is All You Need}. NeurIPS 2017.
+\bibitem{rubachev} I.~Rubachev, A.~Alekberov, Y.~Gorishniy, A.~Babenko. \emph{Revisiting Pretraining Objectives for Tabular Deep Learning}. arXiv:2207.03208, 2022.
+\bibitem{grinsztajn} L.~Grinsztajn, E.~Oyallon, G.~Varoquaux. \emph{Why do tree-based models still outperform deep learning on typical tabular data?} NeurIPS Datasets and Benchmarks 2022.
+\bibitem{lgbm} G.~Ke et al. \emph{LightGBM: A Highly Efficient Gradient Boosting Decision Tree}. NeurIPS 2017.
+\bibitem{ieee} IEEE Computational Intelligence Society \& Vesta Corporation. \emph{IEEE-CIS Fraud Detection}, Kaggle, 2019.
+\end{thebibliography}
+\end{document}
